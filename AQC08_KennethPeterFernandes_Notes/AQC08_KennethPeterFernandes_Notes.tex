@@ -1,0 +1,804 @@
+\documentclass[12pt, a4paper]{article}
+
+% ── Packages (base TeX Live only) ──
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath, amssymb}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{array}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+
+\geometry{margin=1in}
+
+% ── Colors ──
+\definecolor{defblue}{RGB}{0,102,204}
+\definecolor{exgreen}{RGB}{0,128,0}
+\definecolor{keyorange}{RGB}{204,102,0}
+\definecolor{warnred}{RGB}{180,0,0}
+
+% ── Boxed environments (left-bar style, robust) ──
+\newenvironment{definitionbox}[1]{%
+  \par\medskip\noindent
+  \hspace{0pt}%
+  \textcolor{defblue}{\vrule width 3pt}\hspace{8pt}%
+  \begin{minipage}{\dimexpr\linewidth-11pt\relax}
+  \textbf{\textcolor{defblue}{#1}}\par\smallskip
+}{%
+  \end{minipage}\par\medskip
+}
+
+\newenvironment{examplebox}[1]{%
+  \par\medskip\noindent
+  \hspace{0pt}%
+  \textcolor{exgreen}{\vrule width 3pt}\hspace{8pt}%
+  \begin{minipage}{\dimexpr\linewidth-11pt\relax}
+  \textbf{\textcolor{exgreen}{#1}}\par\smallskip
+}{%
+  \end{minipage}\par\medskip
+}
+
+\newenvironment{keyinsight}[1]{%
+  \par\medskip\noindent
+  \hspace{0pt}%
+  \textcolor{keyorange}{\vrule width 3pt}\hspace{8pt}%
+  \begin{minipage}{\dimexpr\linewidth-11pt\relax}
+  \textbf{\textcolor{keyorange}{#1}}\par\smallskip
+}{%
+  \end{minipage}\par\medskip
+}
+
+\newenvironment{warningbox}[1]{%
+  \par\medskip\noindent
+  \hspace{0pt}%
+  \textcolor{warnred}{\vrule width 3pt}\hspace{8pt}%
+  \begin{minipage}{\dimexpr\linewidth-11pt\relax}
+  \textbf{\textcolor{warnred}{#1}}\par\smallskip
+}{%
+  \end{minipage}\par\medskip
+}
+
+% ── Header / Footer ──
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small CISC-719 --- IMC08 Notes}
+\fancyhead[R]{\small Kenneth Peter Fernandes}
+\fancyfoot[C]{\thepage}
+
+% ── Title ──
+\title{
+  \textbf{Chapter 8: Matrix--Vector Multiplication} \\[6pt]
+  \large Notes from Quinn's \emph{Parallel Programming in C with MPI and OpenMP} \\[4pt]
+  \normalsize CISC-719 $\mid$ Assignment IMC08
+}
+\author{Kenneth Peter Fernandes}
+\date{Spring 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ====================================================================
+\section{The Big Picture --- What Is This Chapter About?}
+% ====================================================================
+
+Imagine you run a restaurant kitchen. One chef can prepare an entire meal, but it takes a long time. What if you had 16 chefs? You could split the work --- one chops vegetables, another grills meat, another makes sauce. But now the chefs need to \emph{talk to each other}: ``Pass me the onions!'' ``The sauce is ready!'' That communication takes time too.
+
+This chapter is about \textbf{exactly that tradeoff}, applied to one of the most fundamental operations in computing: \textbf{multiplying a matrix by a vector}. Quinn shows us three different ways to split the work among processors, and how each choice creates a different communication pattern --- some more efficient than others.
+
+\begin{keyinsight}{The Core Question of This Chapter}
+\emph{``If I have $p$ processors and a matrix of size $n \times n$, what is the smartest way to divide the work so that the processors spend most of their time computing --- not waiting for data from each other?''}
+\end{keyinsight}
+
+% ====================================================================
+\section{What Is Matrix--Vector Multiplication?}
+% ====================================================================
+
+\begin{definitionbox}{Matrix--Vector Multiplication (MxV)}
+Given a matrix $A$ of size $m \times n$ and a vector $\mathbf{b}$ of size $n \times 1$, the product $\mathbf{c} = A\mathbf{b}$ produces a vector of size $m \times 1$:
+\[
+  c_i = \sum_{j=0}^{n-1} a_{i,j} \cdot b_j \quad \text{for each row } i = 0, 1, \dots, m-1
+\]
+In plain English: take each row of the matrix, multiply it element-by-element with the vector, and add up the results. That gives you one number in the output. Repeat for every row.
+\end{definitionbox}
+
+\begin{examplebox}{Worked Example --- Like a Report Card}
+Think of it this way: a student takes 5 courses. The matrix row holds the \emph{credit hours} for each course, and the vector holds the \emph{grade points}. The dot product gives the total grade points.
+
+\[
+A = \begin{pmatrix} 5 & -1 & 2 & -2 & 4 \\ 3 & 1 & 0 & 1 & -1 \end{pmatrix}, \quad
+\mathbf{b} = \begin{pmatrix} 3 \\ 1 \\ 4 \\ 1 \\ 3 \end{pmatrix}
+\]
+
+Row 0: \quad $5 \times 3 + (-1) \times 1 + 2 \times 4 + (-2) \times 1 + 4 \times 3 = 15 - 1 + 8 - 2 + 12 = \mathbf{34}$
+
+Row 1: \quad $3 \times 3 + 1 \times 1 + 0 \times 4 + 1 \times 1 + (-1) \times 3 = 9 + 1 + 0 + 1 - 3 = \mathbf{8}$
+
+So $\mathbf{c} = \begin{pmatrix} 34 \\ 8 \end{pmatrix}$.
+\end{examplebox}
+
+\subsection{Why Should You Care?}
+
+MxV shows up \emph{everywhere}:
+\begin{itemize}
+  \item \textbf{Machine learning \& neural networks:} Every layer of a neural network is essentially a matrix--vector multiply. Training a model? That is thousands of MxV operations.
+  \item \textbf{Search engines \& recommendation systems:} Google's PageRank is built on repeated MxV.
+  \item \textbf{Scientific simulations:} Modeling weather, fluid dynamics, or structural stress --- all rely on solving linear systems via iterative MxV.
+  \item \textbf{Computer graphics:} Rotating, scaling, or projecting 3D objects onto a 2D screen? Matrix--vector multiply.
+\end{itemize}
+
+\subsection{The Sequential (Single-Processor) Algorithm}
+
+\begin{definitionbox}{Sequential MxV --- The Baseline}
+\texttt{for i = 0 to m-1:} \hfill \textit{// walk through each row}\\
+\texttt{\quad c[i] = 0} \hfill \textit{// start the sum at zero}\\
+\texttt{\quad for j = 0 to n-1:} \hfill \textit{// walk through each column}\\
+\texttt{\quad\quad c[i] += a[i][j] * b[j]} \hfill \textit{// multiply and accumulate}
+
+\medskip
+\textbf{Complexity:} Each row needs $n$ multiplications $\Rightarrow$ $m$ rows $\Rightarrow$ $\Theta(mn)$ total.
+
+For a square matrix ($m = n$): $\Theta(n^2)$.
+\end{definitionbox}
+
+The question now becomes: \emph{can we do this faster with multiple processors?}
+
+% ====================================================================
+\section{Background Concepts (The Tools in Our Toolbox)}
+% ====================================================================
+
+Before diving into the parallel algorithms, let's understand the tools Quinn uses.
+
+\subsection{MPI --- Message Passing Interface}
+
+\begin{definitionbox}{What Is MPI?}
+MPI is a \textbf{standard} for writing programs that run on multiple processors that \textbf{do not share memory}. Each processor runs its own copy of the program (called a \textbf{process}). They communicate by \emph{sending messages} to each other.
+
+\textbf{Real-world analogy:} Think of a group project where every team member works in a separate room. They can't look at each other's notebooks --- they can only pass sticky notes back and forth. MPI defines the \emph{rules} for how those notes are passed.
+\end{definitionbox}
+
+Three concepts you need:
+\begin{itemize}
+  \item \textbf{Process \& Rank:} Each process gets a unique ID number called its \textbf{rank} (0, 1, 2, \dots, $p-1$). ``I am process 3 out of 8.''
+  \item \textbf{Communicator:} A named group of processes. The default one, \texttt{MPI\_COMM\_WORLD}, includes everybody. You can create sub-groups (like ``only the processes in row 2 of the grid'').
+  \item \textbf{Collective communication:} Operations where \emph{all} processes in a communicator participate simultaneously --- broadcast, gather, scatter, reduce.
+\end{itemize}
+
+\subsection{PCAM --- A Recipe for Designing Parallel Algorithms}
+
+\begin{definitionbox}{PCAM --- 4 Steps to Go Parallel}
+\begin{enumerate}
+  \item \textbf{P -- Partitioning:} Chop the problem into the \emph{tiniest} possible independent tasks. For MxV, this could be one task per matrix row, per column, or even per individual element.
+  \item \textbf{C -- Communication:} Figure out which tasks need to \emph{talk} to each other. In MxV, every task eventually needs parts of vector $\mathbf{b}$.
+  \item \textbf{A -- Agglomeration:} Tiny tasks create too much overhead. Group them into bigger chunks that balance workload and reduce chatter.
+  \item \textbf{M -- Mapping:} Assign each chunk to a physical processor. Goal: keep all processors equally busy while minimizing communication.
+\end{enumerate}
+\end{definitionbox}
+
+\begin{examplebox}{PCAM for MxV --- A Quick Preview}
+\begin{itemize}
+  \item \textbf{P:} Create one ``task'' per row of the matrix (each task computes one $c_i$).
+  \item \textbf{C:} Every task needs the \emph{entire} vector $\mathbf{b}$ to compute its dot product.
+  \item \textbf{A:} With 1000 rows but only 8 processors, group $\sim$125 rows per processor.
+  \item \textbf{M:} Assign each group of rows to one processor. Done!
+\end{itemize}
+\end{examplebox}
+
+\subsection{Communicator Topologies --- Giving Processes an Address}
+
+\begin{definitionbox}{The Problem with Flat Ranks}
+By default, MPI just numbers processes 0, 1, 2, \dots, $p-1$. That's fine for simple problems, but matrices are \textbf{two-dimensional}. When you split a matrix into a 2D grid of blocks, it's much more natural to say ``the process at row 2, column 1'' than ``process number 7.'' A \textbf{topology} lets you organize processes into a \textbf{virtual grid} so you can address them by coordinates.
+\end{definitionbox}
+
+\begin{examplebox}{Topology in Action --- 12 Processes on a $12 \times 12$ Matrix}
+Suppose you have $p = 12$ processes and want a checkerboard decomposition. MPI can arrange them into a $3 \times 4$ grid:
+
+\begin{center}
+\begin{tabular}{@{} c | c c c c @{}}
+ & col 0 & col 1 & col 2 & col 3 \\
+\midrule
+row 0 & P0 & P1 & P2 & P3 \\
+row 1 & P4 & P5 & P6 & P7 \\
+row 2 & P8 & P9 & P10 & P11 \\
+\end{tabular}
+\end{center}
+
+Now consider a $12 \times 12$ matrix. Each process gets a $4 \times 3$ block:
+\begin{itemize}
+  \item Process at $(1, 2)$ --- that's rank 6 --- owns rows 4--7, columns 6--8 of the matrix.
+  \item To redistribute vector $\mathbf{b}$, we need to broadcast within \emph{columns}. With a topology, we can create a sub-communicator for column 2 containing \{P2, P6, P10\} and broadcast just among them --- without bothering the other 9 processes.
+  \item To sum-reduce partial results, we create a sub-communicator for row 1 containing \{P4, P5, P6, P7\} and reduce just within that row.
+\end{itemize}
+
+Without topologies, you'd have to manually compute which ranks belong to which row/column --- error-prone and messy!
+\end{examplebox}
+
+\begin{definitionbox}{The Five Topology Functions}
+MPI provides five functions to set up and use Cartesian topologies:
+
+\begin{enumerate}
+  \item \texttt{MPI\_Dims\_create(p, 2, size)} --- ``I have $p$ processes and want a 2D grid. What dimensions should I use?'' It returns the most balanced grid. Example: $p = 12 \Rightarrow 3 \times 4$.
+
+  \item \texttt{MPI\_Cart\_create(old\_comm, 2, size, periodic, reorder, \&cart\_comm)} --- Takes the flat communicator and creates a new one where processes have grid coordinates. You specify whether edges wrap around (\texttt{periodic}) and whether ranks can be reordered for efficiency.
+
+  \item \texttt{MPI\_Cart\_coords(cart\_comm, rank, 2, coords)} --- ``I'm rank 6. Where am I in the grid?'' Returns $(1, 2)$.
+
+  \item \texttt{MPI\_Cart\_rank(cart\_comm, coords, \&rank)} --- ``Who is at position $(2, 3)$?'' Returns rank 11.
+
+  \item \texttt{MPI\_Comm\_split(old\_comm, color, key, \&new\_comm)} --- The power tool. Splits a communicator into independent sub-groups. All processes with the same \texttt{color} end up in the same sub-communicator. In MxV:
+  \begin{itemize}
+    \item Use \texttt{color = row\_number} to create row sub-communicators (for sum-reductions across rows).
+    \item Use \texttt{color = col\_number} to create column sub-communicators (for broadcasts down columns).
+  \end{itemize}
+\end{enumerate}
+\end{definitionbox}
+
+\begin{examplebox}{Why Sub-Communicators Matter for MxV}
+In the checkerboard algorithm, there are \emph{four} independent collective operations that each involve only a \emph{subset} of processes:
+
+\begin{enumerate}
+  \item \textbf{Gather $\mathbf{b}$} along the first column (processes in column 0 only).
+  \item \textbf{Scatter $\mathbf{b}$} along the first row (processes in row 0 only).
+  \item \textbf{Broadcast} blocks of $\mathbf{b}$ down each column (one broadcast per column, all happening in parallel).
+  \item \textbf{Sum-reduce} partial $\mathbf{c}$ across each row (one reduction per row, all happening in parallel).
+\end{enumerate}
+
+Without \texttt{MPI\_Comm\_split}, you'd have to use point-to-point sends/receives and manually coordinate everything. With it, you just call \texttt{MPI\_Bcast} or \texttt{MPI\_Reduce} on the sub-communicator and MPI handles the rest.
+\end{examplebox}
+
+% ====================================================================
+\section{How Do You Split a Matrix? (Data Decomposition)}
+% ====================================================================
+
+The way you divide the matrix determines \emph{everything} --- which communication functions you need, how much data gets passed around, and how well the algorithm scales. Quinn presents three strategies:
+
+\subsection{Strategy 1: Rowwise Block-Striped}
+
+Cut the matrix into \textbf{horizontal slices}. Process 0 gets the top rows, process 1 gets the next chunk, and so on.
+\[
+\underbrace{\text{rows } 0\text{--}3}_{\text{Process 0}} \quad
+\underbrace{\text{rows } 4\text{--}7}_{\text{Process 1}} \quad
+\underbrace{\text{rows } 8\text{--}9}_{\text{Process 2}}
+\]
+Each process gets \emph{complete rows} (all columns). Each process also gets a \textbf{full copy} of vector $\mathbf{b}$.
+
+\subsection{Strategy 2: Columnwise Block-Striped}
+
+Cut the matrix into \textbf{vertical slices}. Each process gets a group of columns and the \textbf{matching elements} of $\mathbf{b}$.
+\[
+\underbrace{\text{cols } 0\text{--}3}_{\text{Process 0}} \quad
+\underbrace{\text{cols } 4\text{--}7}_{\text{Process 1}} \quad
+\underbrace{\text{cols } 8\text{--}9}_{\text{Process 2}}
+\]
+
+\subsection{Strategy 3: Checkerboard Block}
+
+Arrange processes into a \textbf{2D grid} and give each process a \textbf{rectangular block} of the matrix.
+\[
+\begin{array}{|c|c|c|}
+\hline
+\text{P}(0,0) & \text{P}(0,1) & \text{P}(0,2) \\
+\hline
+\text{P}(1,0) & \text{P}(1,1) & \text{P}(1,2) \\
+\hline
+\end{array}
+\]
+
+\subsection{How About the Vectors?}
+
+\begin{definitionbox}{Two Ways to Handle Vectors}
+\begin{itemize}
+  \item \textbf{Replicated:} Every process stores a \emph{complete copy} of the vector. Simple, but uses more memory.
+  \item \textbf{Block-distributed:} The vector is split into chunks --- each process stores only its piece. Saves memory, but requires communication to assemble the full vector when needed.
+\end{itemize}
+Why is replication OK? For a square matrix, the matrix has $n^2$ elements but the vector has only $n$. Storing an extra copy of $n$ elements is negligible compared to the $n^2/p$ matrix elements each process already holds.
+\end{definitionbox}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{} l l l @{}}
+\toprule
+\textbf{Algorithm} & \textbf{Matrix Split} & \textbf{Vector $\mathbf{b}$} \\
+\midrule
+Rowwise    & Horizontal strips & Replicated (full copy) \\
+Columnwise & Vertical strips   & Block-distributed \\
+Checkerboard & 2D blocks       & Block-distributed (1st column of grid) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ====================================================================
+\section{Algorithm 1: Rowwise Block-Striped}
+% ====================================================================
+
+This is the simplest and most intuitive approach.
+
+\subsection{How It Works --- Step by Step}
+
+\begin{examplebox}{Imagine 3 Friends Solving a $6 \times 4$ Problem}
+Alice, Bob, and Carol each get 2 rows of the matrix and a full copy of vector $\mathbf{b}$.
+
+\textbf{Step 1 --- Compute:}
+\begin{itemize}
+  \item Alice computes $c_0$ and $c_1$ (dot products of her rows with $\mathbf{b}$).
+  \item Bob computes $c_2$ and $c_3$.
+  \item Carol computes $c_4$ and $c_5$.
+\end{itemize}
+No communication needed! Each person has everything they need.
+
+\textbf{Step 2 --- Share results (All-Gather):}
+
+Right now Alice only knows $c_0, c_1$; Bob only knows $c_2, c_3$; Carol only knows $c_4, c_5$. But we want everyone to know the full answer $\mathbf{c} = (c_0, c_1, c_2, c_3, c_4, c_5)$.
+
+Everyone sends their piece and receives everyone else's pieces. This is called an \textbf{all-gather}.
+
+After the all-gather, all three friends have the complete result.
+\end{examplebox}
+
+\subsection{The Key MPI Function: \texttt{MPI\_Allgatherv}}
+
+\begin{definitionbox}{\texttt{MPI\_Allgatherv} --- ``Everyone Share Everything''}
+Each process contributes a block of data. The function \textbf{concatenates} all blocks and gives the \textbf{complete result to every process}.
+
+The \texttt{v} (variable) suffix means each process can contribute a \textbf{different number} of elements --- important when $n$ doesn't divide evenly by $p$.
+
+\textbf{Analogy:} Everyone at a potluck brings a dish. At the end, everyone gets to eat the complete meal. The ``v'' means some people brought small appetizers and others brought large casseroles.
+\end{definitionbox}
+
+\subsection{Performance --- Deriving the Complexity Step by Step}
+
+\begin{keyinsight}{Rowwise Computation Cost --- Why $\Theta(n^2/p)$?}
+\begin{itemize}
+  \item The sequential algorithm does $m$ inner products, each of length $n$. Total work: $\Theta(mn) = \Theta(n^2)$ for a square matrix.
+  \item We divide the $n$ rows among $p$ processes. Each process gets at most $\lceil n/p \rceil$ rows.
+  \item Each process computes $\lceil n/p \rceil$ inner products, each requiring $n$ multiply-add pairs.
+  \item Work per process: $\lceil n/p \rceil \times n \approx n^2/p$.
+  \item \textbf{Result:} $\Theta(n^2/p)$.
+\end{itemize}
+\end{keyinsight}
+
+\begin{keyinsight}{Rowwise Communication Cost --- Why $\Theta(\log p + n)$?}
+After computing, each process holds a block of $\sim n/p$ elements of $\mathbf{c}$. We need an all-gather to assemble the full $\mathbf{c}$ on every process.
+
+\textbf{How does an all-gather work?} Using a binomial tree pattern in $\lceil \log_2 p \rceil$ rounds:
+\begin{itemize}
+  \item \textbf{Round 1:} Each process sends its block to one partner and receives one block back. Now each has $2 \times (n/p)$ elements.
+  \item \textbf{Round 2:} Each process sends its 2 blocks to a new partner, receives 2 blocks. Now each has $4 \times (n/p)$ elements.
+  \item After $\lceil \log_2 p \rceil$ rounds, every process has all $n$ elements.
+\end{itemize}
+
+\textbf{Counting the cost:}
+\begin{itemize}
+  \item \textbf{Messages:} $\lceil \log_2 p \rceil$ messages (one per round). Each message has \textbf{latency} $\lambda$. Total latency cost: $\lambda \lceil \log p \rceil$.
+  \item \textbf{Data volume:} In round $k$, each process sends $2^{k-1} \times (n/p)$ elements. Summing over all rounds: total elements sent $= \frac{n}{p}(1 + 2 + 4 + \cdots + p/2) = \frac{n}{p} \cdot (p-1) \approx n$. Each element is 8 bytes (FP64), transmitted at rate $\beta$ bytes/sec.
+  \item \textbf{Combined:} $\lambda \lceil \log p \rceil + 8n/\beta = \Theta(\log p + n)$.
+\end{itemize}
+\end{keyinsight}
+
+\begin{definitionbox}{Overall Rowwise Complexity}
+\[
+T_{\text{parallel}} = \underbrace{\Theta(n^2/p)}_{\text{computation}} + \underbrace{\Theta(\log p + n)}_{\text{all-gather}} = \Theta\!\left(\frac{n^2}{p} + n + \log p\right)
+\]
+For large $n$, the $n^2/p$ term dominates --- but the $n$ communication term is what limits speedup, because it does \emph{not} shrink as you add processors.
+\end{definitionbox}
+
+\begin{center}
+\begin{tabular}{@{} c c c c @{}}
+\toprule
+\textbf{Processors} & \textbf{Time (sec)} & \textbf{Speedup} & \textbf{Megaflops} \\
+\midrule
+1  & 0.0634 & 1.00$\times$ & 31.6 \\
+4  & 0.0170 & 3.56$\times$ & 112.4 \\
+8  & 0.0094 & 5.70$\times$ & 180.2 \\
+16 & 0.0072 & 8.79$\times$ & 277.8 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Notice: 16 processors give only 8.79$\times$ speedup, not 16$\times$. The communication overhead eats into the gains.
+
+\subsection{Scalability Verdict}
+
+\begin{warningbox}{Rowwise Is Not Highly Scalable --- Here's the Math}
+\textbf{Isoefficiency} asks: ``How must $n$ grow with $p$ to keep efficiency constant?''
+
+\begin{itemize}
+  \item Sequential time: $T_1 = \Theta(n^2)$.
+  \item Parallel overhead = total time all $p$ processes spend \emph{not} doing useful work = $p \times$ communication per process $= p \times \Theta(n) = \Theta(pn)$.
+  \item For constant efficiency: $T_1 \geq C \times \text{overhead}$, so $n^2 \geq C \cdot pn$, which gives $n \geq Cp$.
+  \item Memory for the problem: $M(n) = n^2$ (the matrix). So $M/p = n^2/p \geq (Cp)^2/p = C^2 p$.
+  \item \textbf{Conclusion:} Memory per processor must grow \emph{linearly} with $p$. Double the processors $\Rightarrow$ double the memory per processor. That's expensive --- \textbf{not highly scalable}.
+\end{itemize}
+\end{warningbox}
+
+% ====================================================================
+\section{Algorithm 2: Columnwise Block-Striped}
+% ====================================================================
+
+\subsection{How It Works --- A Different Split, A Different Challenge}
+
+Instead of giving each process full rows, we give them full \textbf{columns}. This changes everything about the communication pattern.
+
+\begin{examplebox}{Why Columns Create ``Partial'' Answers}
+With rows, each process could compute complete $c_i$ values independently.
+
+With columns, each process can only compute a \emph{piece} of every $c_i$. Why?
+
+Consider $c_0 = a_{0,0} b_0 + a_{0,1} b_1 + a_{0,2} b_2 + a_{0,3} b_3 + a_{0,4} b_4 + a_{0,5} b_5$.
+
+If Process~0 has columns 0--1, it can compute $a_{0,0} b_0 + a_{0,1} b_1$ --- but that's only part of the sum! Process~1 has the next piece, Process~2 has the rest.
+
+So each process produces a \textbf{partial result vector} --- every element is incomplete. The processes must then exchange and add up their partial pieces.
+\end{examplebox}
+
+\subsection{The Three Phases}
+
+\begin{enumerate}
+  \item \textbf{Multiply:} Each process multiplies its columns by its chunk of $\mathbf{b}$. Result: a \emph{partial} vector of length $m$ (every entry is a partial sum).
+  \item \textbf{All-to-all exchange:} Each process sends the \emph{appropriate pieces} of its partial vector to the process that will add them up. This is the most complex communication pattern --- everyone talks to everyone.
+  \item \textbf{Sum:} Each process adds up the partial contributions it received to get its final block of $\mathbf{c}$.
+\end{enumerate}
+
+\subsection{Key MPI Functions}
+
+\begin{definitionbox}{Three New Communication Functions}
+\begin{itemize}
+  \item \texttt{MPI\_Scatterv} --- One process distributes chunks to everyone else.
+
+  \textbf{Analogy:} A teacher handing out different-sized portions of an exam to each student.
+
+  \item \texttt{MPI\_Gatherv} --- Everyone sends their chunks to one process (reverse of scatter).
+
+  \textbf{Analogy:} Students turning in their portions of the exam back to the teacher.
+
+  \item \texttt{MPI\_Alltoallv} --- \emph{Every} process sends unique data to \emph{every other} process. The most general (and expensive) collective operation.
+
+  \textbf{Analogy:} Every person at a party exchanges a personalized gift with every other person. With 8 people, that's 56 gift exchanges!
+\end{itemize}
+\end{definitionbox}
+
+\subsection{Performance --- Deriving the Complexity Step by Step}
+
+\begin{keyinsight}{Columnwise Computation Cost --- Why $\Theta(n^2/p)$?}
+\begin{itemize}
+  \item Each process has $\lceil n/p \rceil$ columns of $A$ and the matching $\lceil n/p \rceil$ elements of $\mathbf{b}$.
+  \item It multiplies each column by the corresponding $b_j$, producing a partial result vector of length $n$. This requires $n \times \lceil n/p \rceil$ multiply-add operations.
+  \item After the all-to-all exchange, each process sums $p$ partial contributions, each of length $\lceil n/p \rceil$. Cost: $p \times \lceil n/p \rceil \approx n$ additions.
+  \item Total computation: $n \times (n/p) + n = n^2/p + n = \Theta(n^2/p)$ (the $n$ term is dominated for large $n$).
+\end{itemize}
+\end{keyinsight}
+
+\begin{keyinsight}{Columnwise Communication Cost --- Why $\Theta(p + n)$?}
+Each process has a partial result vector of length $n$. The final result $\mathbf{c}$ is block-distributed: process $i$ needs the sum of the $i$-th block from \emph{every} process. This requires an \textbf{all-to-all exchange}.
+
+\textbf{Approach 1 (Hypercube):}
+\begin{itemize}
+  \item $\lceil \log p \rceil$ communication rounds. In each round, every process swaps half its data with a partner.
+  \item Total data sent per process: $\frac{n}{2} \times \lceil \log p \rceil = \Theta(n \log p)$.
+  \item Total: $\lambda \lceil \log p \rceil + \Theta(n \log p / \beta)$.
+\end{itemize}
+
+\textbf{Approach 2 (Direct --- what Quinn uses):}
+\begin{itemize}
+  \item Each process sends a direct message to each of the other $p-1$ processes.
+  \item Each message contains $\sim n/p$ elements (just the block destined for that process).
+  \item Messages: $p - 1$. Total elements sent: $(p-1) \times n/p \approx n$.
+  \item Total: $(p-1)\lambda + 8n/\beta = \Theta(p + n)$.
+\end{itemize}
+
+For large $n$, the direct approach is better because $\Theta(p + n) < \Theta(n \log p)$ when $n \gg p$.
+\end{keyinsight}
+
+\begin{definitionbox}{Overall Columnwise Complexity}
+\[
+T_{\text{parallel}} = \underbrace{\Theta(n^2/p)}_{\text{computation}} + \underbrace{\Theta(p + n)}_{\text{all-to-all}} = \Theta\!\left(\frac{n^2}{p} + n + p\right)
+\]
+\textbf{Isoefficiency:} Same analysis as rowwise. Overhead $= p \times \Theta(n) = \Theta(pn)$, so $n^2 \geq Cpn \Rightarrow n \geq Cp$. \textbf{Not highly scalable either.}
+\end{definitionbox}
+
+\begin{center}
+\begin{tabular}{@{} c c c c @{}}
+\toprule
+\textbf{Processors} & \textbf{Time (sec)} & \textbf{Speedup} & \textbf{Megaflops} \\
+\midrule
+1  & 0.0638 & 1.00$\times$ & 31.4 \\
+4  & 0.0171 & 3.62$\times$ & 114.3 \\
+8  & 0.0100 & 6.33$\times$ & 200.0 \\
+16 & 0.0076 & 8.33$\times$ & 263.2 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Very similar to rowwise at these scales. The real differences appear at large $p$.
+
+% ====================================================================
+\section{Algorithm 3: Checkerboard Block --- The Scalable One}
+% ====================================================================
+
+\subsection{The Key Idea --- Think in 2D}
+
+Instead of cutting the matrix into strips (1D), we cut it into a \textbf{2D grid of blocks}. The processes themselves form a virtual grid (e.g., a $4 \times 4$ grid for 16 processes). Each process owns one block of the matrix.
+
+\begin{examplebox}{The Pizza Analogy}
+\begin{itemize}
+  \item \textbf{Rowwise} = cutting a pizza into horizontal strips (like a layer cake).
+  \item \textbf{Columnwise} = cutting into vertical strips (like breadsticks).
+  \item \textbf{Checkerboard} = cutting into a grid of squares (the normal way!).
+\end{itemize}
+The grid approach means each piece has \emph{shorter edges}, so less ``crust'' is shared with neighbors. In computing terms: each process needs to communicate \emph{fewer elements}.
+\end{examplebox}
+
+\subsection{The Three Phases}
+
+\begin{enumerate}
+  \item \textbf{Redistribute vector $\mathbf{b}$:} Initially $\mathbf{b}$ lives in the first column of the process grid. Each column of processes needs the right slice of $\mathbf{b}$, so:
+    \begin{itemize}
+      \item First-column processes send their blocks of $\mathbf{b}$ to the first-row processes.
+      \item Each first-row process then \textbf{broadcasts} its block down its column.
+    \end{itemize}
+  \item \textbf{Local MxV:} Each process multiplies its block of $A$ by its portion of $\mathbf{b}$. This produces a partial result vector.
+  \item \textbf{Sum-reduce across rows:} Each row of processes performs a \textbf{sum-reduction} to combine partial results. The final answer ends up distributed in the first column.
+\end{enumerate}
+
+\subsection{New MPI Functions --- Managing the Grid}
+
+\begin{definitionbox}{Grid Management Functions}
+\begin{itemize}
+  \item \texttt{MPI\_Dims\_create(p, 2, size)} --- Given $p$ processes, finds the most balanced 2D grid. Example: $p=12 \Rightarrow 4 \times 3$.
+
+  \item \texttt{MPI\_Cart\_create} --- Creates a communicator where processes are arranged in a Cartesian grid.
+
+  \item \texttt{MPI\_Cart\_coords(rank)} --- ``What row and column am I in?'' Returns $(row, col)$ for a given rank.
+
+  \item \texttt{MPI\_Cart\_rank(row, col)} --- ``Who is at position $(2, 3)$?'' Returns the rank.
+
+  \item \texttt{MPI\_Comm\_split} --- Splits the grid into sub-communicators. You can create one communicator per row (for the sum-reduction) and one per column (for the broadcast). This is the key enabler --- it lets different rows and columns do independent collective operations.
+\end{itemize}
+\end{definitionbox}
+
+\subsection{Why Is This Better? --- Deriving the Complexity Step by Step}
+
+\begin{keyinsight}{Checkerboard Computation --- Why Still $\Theta(n^2/p)$?}
+Assume $p$ is a perfect square, so the grid is $\sqrt{p} \times \sqrt{p}$.
+\begin{itemize}
+  \item Each process owns a block of at most $\lceil n/\sqrt{p} \rceil$ rows and $\lceil n/\sqrt{p} \rceil$ columns.
+  \item It multiplies this block by a sub-vector of length $\lceil n/\sqrt{p} \rceil$.
+  \item Work per process: $\lceil n/\sqrt{p} \rceil \times \lceil n/\sqrt{p} \rceil = n^2/p$.
+  \item \textbf{Result:} $\Theta(n^2/p)$ --- same as the other two. The computation is always perfectly divided.
+\end{itemize}
+\end{keyinsight}
+
+\begin{keyinsight}{Checkerboard Communication --- Why $\Theta\!\left(\dfrac{n \log p}{\sqrt{p}}\right)$?}
+There are \textbf{three} communication steps. Let's trace the data for each one:
+
+\textbf{Step 1 --- Redistribute $\mathbf{b}$ (send/receive):}
+\begin{itemize}
+  \item Process $(i, 0)$ in the first column sends its block of $\mathbf{b}$ (size $\lceil n/\sqrt{p} \rceil$) to process $(0, i)$ in the first row.
+  \item This is a simple point-to-point message. Cost: $\lambda + 8 \lceil n/\sqrt{p} \rceil / \beta = \Theta(n/\sqrt{p})$.
+\end{itemize}
+
+\textbf{Step 2 --- Broadcast $\mathbf{b}$ down columns:}
+\begin{itemize}
+  \item Each process in the first row broadcasts its block of $\mathbf{b}$ (size $\lceil n/\sqrt{p} \rceil$) down its column to $\sqrt{p} - 1$ other processes.
+  \item A broadcast among $\sqrt{p}$ processes takes $\lceil \log \sqrt{p} \rceil = \lceil \frac{1}{2} \log p \rceil$ rounds.
+  \item Data per round: $\lceil n/\sqrt{p} \rceil$ elements.
+  \item Cost: $\lceil \frac{1}{2} \log p \rceil \times (\lambda + 8 \lceil n/\sqrt{p} \rceil / \beta) = \Theta\!\left(\frac{n \log p}{\sqrt{p}}\right)$.
+\end{itemize}
+
+\textbf{Step 3 --- Sum-reduce $\mathbf{c}$ across rows:}
+\begin{itemize}
+  \item Each row of processes performs a sum-reduction on partial result vectors of size $\lceil n/\sqrt{p} \rceil$.
+  \item A reduction among $\sqrt{p}$ processes takes $\lceil \log \sqrt{p} \rceil$ rounds with $\lceil n/\sqrt{p} \rceil$ elements each.
+  \item Cost: identical to Step 2 $= \Theta\!\left(\frac{n \log p}{\sqrt{p}}\right)$.
+\end{itemize}
+
+\textbf{Total communication:}
+\[
+\Theta\!\left(\frac{n}{\sqrt{p}}\right) + \Theta\!\left(\frac{n \log p}{\sqrt{p}}\right) + \Theta\!\left(\frac{n \log p}{\sqrt{p}}\right) = \Theta\!\left(\frac{n \log p}{\sqrt{p}}\right)
+\]
+
+\textbf{The crucial difference:} In rowwise/columnwise, each process communicates $\Theta(n)$ elements --- this does \emph{not} shrink as you add processors. In checkerboard, each process communicates $\Theta(n/\sqrt{p})$ elements --- this \emph{shrinks} as $p$ grows! That is why the checkerboard scales better.
+\end{keyinsight}
+
+\begin{definitionbox}{Overall Checkerboard Complexity}
+\[
+T_{\text{parallel}} = \underbrace{\Theta(n^2/p)}_{\text{computation}} + \underbrace{\Theta\!\left(\frac{n \log p}{\sqrt{p}}\right)}_{\text{communication}} = \Theta\!\left(\frac{n^2}{p} + \frac{n \log p}{\sqrt{p}}\right)
+\]
+\end{definitionbox}
+
+\subsection{Scalability --- The Winner}
+
+\begin{keyinsight}{Checkerboard Isoefficiency --- Why It's The Best}
+\begin{itemize}
+  \item \textbf{Overhead:} Each of the $p$ processes spends $\Theta\!\left(\frac{n \log p}{\sqrt{p}}\right)$ on communication. Total overhead $= p \times \frac{n \log p}{\sqrt{p}} = n\sqrt{p}\log p$.
+  \item \textbf{Isoefficiency condition:} $T_1 \geq C \times \text{overhead}$, so $n^2 \geq C \cdot n\sqrt{p}\log p$, giving $n \geq C\sqrt{p}\log p$.
+  \item \textbf{Compare:} Rowwise/columnwise need $n \geq Cp$ (linear growth). Checkerboard needs $n \geq C\sqrt{p}\log p$ (much slower growth!).
+  \item \textbf{Scalability function:} $M/p = n^2/p \geq (C\sqrt{p}\log p)^2/p = C^2 \log^2 p$.
+  \item Memory per processor only needs to grow as $\log^2 p$ --- \textbf{polylogarithmic}. That means going from 16 to 256 processors only requires $\log^2(256)/\log^2(16) = 64/16 = 4\times$ more memory per processor, not $16\times$!
+\end{itemize}
+\end{keyinsight}
+
+\begin{center}
+\begin{tabular}{@{} c c c c @{}}
+\toprule
+\textbf{Processors} & \textbf{Time (sec)} & \textbf{Speedup} & \textbf{Megaflops} \\
+\midrule
+1  & 0.0634 & 1.00$\times$ & 31.6 \\
+4  & 0.0174 & 3.64$\times$ & 114.9 \\
+9  & 0.0097 & 6.53$\times$ & 206.2 \\
+16 & 0.0062 & \textbf{10.21}$\times$ & \textbf{322.6} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+At 16 processors: checkerboard gets \textbf{10.21$\times$} speedup vs.\ 8.79$\times$ (rowwise) and 8.33$\times$ (columnwise). The gap widens as $p$ increases.
+
+% ====================================================================
+\section{Head-to-Head: All Three Algorithms Compared}
+% ====================================================================
+
+\begin{center}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{@{} l c c c @{}}
+\toprule
+& \textbf{Rowwise} & \textbf{Columnwise} & \textbf{Checkerboard} \\
+\midrule
+Matrix split & Horizontal strips & Vertical strips & 2D grid blocks \\
+Vector $\mathbf{b}$ & Full copy & Split into blocks & Split (1st col of grid) \\
+Communication & All-gather & All-to-all & Scatter + Reduce \\
+Comm.\ cost & $\Theta(n)$ & $\Theta(n)$ & $\Theta\!\left(\frac{n \log p}{\sqrt{p}}\right)$ \\
+Isoefficiency & $n \geq Cp$ & $n \geq Cp$ & $n \geq C\sqrt{p}\log p$ \\
+Scalability & Low & Low & \textbf{Best} \\
+Speedup ($p\!=\!16$) & 8.79$\times$ & 8.33$\times$ & \textbf{10.21}$\times$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{warningbox}{The Takeaway}
+All three algorithms have \textbf{the same computation cost} ($\Theta(n^2/p)$). The difference is entirely in \textbf{communication}. The checkerboard wins because each process only communicates $\Theta(n/\sqrt{p})$ elements instead of $\Theta(n)$. As $p$ grows large, this advantage becomes dominant.
+\end{warningbox}
+
+% ====================================================================
+\section{Why MxV Is Memory-Bound (And Why That Matters)}
+% ====================================================================
+
+Even with perfect parallelism, MxV has a fundamental limitation: it is \textbf{memory-bound}.
+
+\begin{definitionbox}{Arithmetic Intensity (AI) --- The Key Metric}
+\[
+\text{AI} = \frac{\text{Floating-point operations (FLOPs)}}{\text{Bytes moved from/to memory}}
+\]
+This ratio tells you whether your bottleneck is the \textbf{processor} (high AI) or the \textbf{memory bus} (low AI).
+\begin{itemize}
+  \item AI $< 1$: \textbf{Memory-bound} --- the processor is twiddling its thumbs waiting for data.
+  \item AI $> 10$: \textbf{Compute-bound} --- the memory bus is keeping up fine.
+\end{itemize}
+\end{definitionbox}
+
+\begin{examplebox}{MxV Has Terrible Arithmetic Intensity}
+For an $n \times n$ matrix--vector multiply in double precision (FP64, 8 bytes per number):
+\begin{itemize}
+  \item \textbf{FLOPs:} $2n^2$ (one multiply + one add per element).
+  \item \textbf{Bytes moved:} $8n^2$ (reading the matrix) + $8n$ (reading $\mathbf{b}$) + $8n$ (writing $\mathbf{c}$).
+  \item \textbf{AI} $= \dfrac{2n^2}{8n^2 + 16n} \approx \dfrac{1}{4}$ FLOP/byte for large $n$.
+\end{itemize}
+
+That's just 0.25! For every byte you load from memory, you only do a quarter of a floating-point operation. A modern GPU can do 10+ TFLOP/s but can only move $\sim$1 TB/s. MxV uses less than 1\% of its compute capability --- it's \emph{starved for data}.
+\end{examplebox}
+
+\begin{keyinsight}{What This Means for Your Assignment}
+When you benchmark GEMV on a GPU, expect to hit the \textbf{memory bandwidth ceiling}, not the compute ceiling. Your Roofline plot will show MxV sitting in the far-left (memory-bound) region. This isn't a bug in your code --- it's the fundamental nature of the operation.
+\end{keyinsight}
+
+% ====================================================================
+\section{MPI Functions --- Quick Reference}
+% ====================================================================
+
+\begin{center}
+\renewcommand{\arraystretch}{1.3}
+\small
+\begin{tabular}{@{} >{\ttfamily}l p{6.5cm} l @{}}
+\toprule
+\textrm{\textbf{Function}} & \textbf{One-Line Description} & \textbf{Used In} \\
+\midrule
+MPI\_Allgatherv & Everyone shares; everyone gets the full result & Rowwise \\
+MPI\_Scatterv & One process deals out variable-sized chunks & Columnwise \\
+MPI\_Gatherv & Everyone sends chunks to one collector & Columnwise \\
+MPI\_Alltoallv & Everyone sends unique data to everyone else & Columnwise \\
+MPI\_Dims\_create & Find balanced grid dimensions for $p$ processes & Checkerboard \\
+MPI\_Cart\_create & Build a communicator with grid topology & Checkerboard \\
+MPI\_Cart\_coords & Rank $\to$ (row, col) & Checkerboard \\
+MPI\_Cart\_rank & (row, col) $\to$ rank & Checkerboard \\
+MPI\_Comm\_split & Carve a communicator into row/column sub-groups & Checkerboard \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ====================================================================
+\section{Key Takeaways}
+% ====================================================================
+
+\begin{enumerate}
+  \item \textbf{Same computation, different communication.} All three algorithms do $\Theta(n^2/p)$ work per process. The winner is decided by who communicates less.
+
+  \item \textbf{Checkerboard scales best.} Its communication shrinks as $\Theta(n/\sqrt{p})$ instead of $\Theta(n)$. For large processor counts, this is a massive advantage.
+
+  \item \textbf{MxV is fundamentally memory-bound.} With an arithmetic intensity of $\sim$0.25 FLOP/byte, you will always be limited by memory bandwidth, not compute. Parallelism helps, but it cannot change this fundamental ratio.
+
+  \item \textbf{PCAM is your design recipe.} Partition $\to$ Communication $\to$ Agglomeration $\to$ Mapping. Follow these steps, and you will systematically arrive at a good parallel algorithm.
+
+  \item \textbf{Data decomposition drives everything.} The choice of how to split the matrix (rows, columns, or 2D blocks) determines the communication pattern, the MPI functions needed, and the ultimate scalability.
+
+  \item \textbf{Theory and practice match.} Quinn's analytical models accurately predict real benchmark results, showing that understanding complexity theory has practical value.
+
+  \item \textbf{Communication overhead is the enemy.} Speedup is always sub-linear because processors must spend time talking to each other. The art of parallel programming is minimizing that talk.
+\end{enumerate}
+
+% ====================================================================
+\section{Glossary}
+% ====================================================================
+
+\renewcommand{\arraystretch}{1.35}
+
+\noindent\textbf{Communication \& MPI Terms}
+\begin{center}
+\begin{tabular}{@{} >{\bfseries}l p{10cm} @{}}
+\toprule
+\textrm{\textbf{Term}} & \textbf{Definition} \\
+\midrule
+All-gather & Every process shares data; all receive the complete concatenated result. \\
+All-to-all & Every process sends unique data to every other process. \\
+Broadcast & One process sends the same data to all others. \\
+Collective comm. & An operation where all processes in a group participate together. \\
+Communicator & An MPI object defining a group of processes that can exchange messages. \\
+MPI & Message Passing Interface --- the standard for distributed-memory parallelism. \\
+Rank & A process's unique ID number (0 to $p-1$). \\
+Reduce & Combine values from all processes (e.g., sum) into one result. \\
+Scatter & One process distributes different chunks to all others. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\bigskip
+\noindent\textbf{Data \& Decomposition Terms}
+\begin{center}
+\begin{tabular}{@{} >{\bfseries}l p{10cm} @{}}
+\toprule
+\textrm{\textbf{Term}} & \textbf{Definition} \\
+\midrule
+Block decomp. & Splitting data into contiguous chunks, one per process. \\
+Cartesian topology & Processes organized in a virtual grid (2D, 3D, etc.). \\
+Dense matrix & A matrix where most elements are non-zero; stored as a full 2D array. \\
+Dot product & Multiply matching elements of two vectors and sum: $\sum a_j b_j$. \\
+Replicated vector & Every process holds a full copy of the vector. \\
+Row-major storage & Matrix elements stored row by row in memory (C/C++ default). \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\bigskip
+\noindent\textbf{Performance \& Analysis Terms}
+\begin{center}
+\begin{tabular}{@{} >{\bfseries}l p{10cm} @{}}
+\toprule
+\textrm{\textbf{Term}} & \textbf{Definition} \\
+\midrule
+Arithmetic Intensity & FLOPs $\div$ bytes moved. Low = memory-bound; high = compute-bound. \\
+FP64 & Double-precision floating point. Each number uses 8 bytes. \\
+GFLOP/s & Billions of floating-point operations per second. \\
+Isoefficiency & How fast the problem must grow with $p$ to keep efficiency constant. \\
+Memory-bound & Performance limited by data transfer speed, not computation speed. \\
+PCAM & Partitioning--Communication--Agglomeration--Mapping; a 4-step parallel design method. \\
+Scalability & How well performance improves as you add more processors. \\
+Speedup & $S_p = T_1 / T_p$ --- how many times faster with $p$ processors vs.\ 1. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
